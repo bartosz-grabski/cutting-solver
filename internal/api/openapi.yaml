@@ -1,1 +1,551 @@
 openapi: "3.1.0"
+info:
+  title: Cutting Solver API
+  description: |
+    2-D cutting / nesting solver. Optimally places irregular polygonal pieces onto
+    rectangular stock sheets, minimising material waste.
+
+    Two modes are supported:
+    - **Synchronous** (`POST /v1/solve`) – blocks until the result is ready.
+    - **Asynchronous** (`POST /v1/jobs`) – returns a job ID immediately; poll
+      `GET /v1/jobs/{job_id}` for status and result.
+  version: "0.1.0"
+
+servers:
+  - url: http://localhost:8080
+    description: Local development server
+
+paths:
+  /v1/health:
+    get:
+      summary: Health check
+      operationId: health
+      responses:
+        "200":
+          description: Service is healthy
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  version:
+                    type: string
+                    example: "0.1.0"
+
+  /v1/solve:
+    post:
+      summary: Synchronous solve
+      description: |
+        Submits a cutting problem and waits for the solver to finish.
+        Use `params.timeout_secs` to cap the wall-clock time.
+      operationId: solve
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SolveRequest"
+            examples:
+              two_squares:
+                summary: Two 20×20 squares on a 100×100 sheet
+                value:
+                  profiles:
+                    - sheet:
+                        id: sheet1
+                        width: 100
+                        height: 100
+                  pieces:
+                    - id: piece1
+                      quantity: 2
+                      shape:
+                        type: polygon
+                        vertices: [[0,0],[20,0],[20,20],[0,20]]
+                  params:
+                    timeout_secs: 30
+      responses:
+        "200":
+          description: Solve completed (status may be ok / partial / infeasible)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SolveResult"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "422":
+          $ref: "#/components/responses/UnprocessableEntity"
+
+  /v1/jobs:
+    post:
+      summary: Create async job
+      description: Enqueues a solve job and returns immediately with a job ID.
+      operationId: createJob
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SolveRequest"
+      responses:
+        "202":
+          description: Job accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id:
+                    type: string
+                    format: uuid
+                    example: "d290f1ee-6c54-4b01-90e6-d701748f0851"
+                  status:
+                    type: string
+                    example: pending
+        "400":
+          $ref: "#/components/responses/BadRequest"
+
+  /v1/jobs/{job_id}:
+    get:
+      summary: Get job status and result
+      operationId: getJob
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+      responses:
+        "200":
+          description: Job record
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Job"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Cancel a pending or running job
+      operationId: cancelJob
+      parameters:
+        - $ref: "#/components/parameters/JobID"
+      responses:
+        "200":
+          description: Job cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: cancelled
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /openapi.yaml:
+    get:
+      summary: OpenAPI spec (this document)
+      operationId: getSpec
+      responses:
+        "200":
+          description: OpenAPI 3.1 YAML spec
+          content:
+            application/yaml:
+              schema:
+                type: string
+
+components:
+  parameters:
+    JobID:
+      name: job_id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: UUID of the async job
+
+  responses:
+    BadRequest:
+      description: Malformed request body
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    UnprocessableEntity:
+      description: Request is well-formed but fails validation or solve constraints
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: "#/components/schemas/Error"
+
+  schemas:
+    # ── Request ──────────────────────────────────────────────────────────────
+
+    SolveRequest:
+      type: object
+      required: [profiles, pieces]
+      properties:
+        profiles:
+          type: array
+          minItems: 1
+          description: Available stock sheets (cycled if more sheets are needed than profiles provided).
+          items:
+            $ref: "#/components/schemas/CuttingProfile"
+        pieces:
+          type: array
+          minItems: 1
+          description: Pieces to cut.
+          items:
+            $ref: "#/components/schemas/CutPiece"
+        params:
+          $ref: "#/components/schemas/SolverParams"
+        fixed_placements:
+          type: array
+          description: Pre-placed pieces treated as immovable obstacles.
+          items:
+            $ref: "#/components/schemas/Placement"
+
+    CuttingProfile:
+      type: object
+      required: [sheet]
+      properties:
+        sheet:
+          $ref: "#/components/schemas/StockSheet"
+        excluded_regions:
+          type: array
+          description: Rectangular no-cut zones on the sheet.
+          items:
+            $ref: "#/components/schemas/Region"
+
+    StockSheet:
+      type: object
+      required: [width, height]
+      properties:
+        id:
+          type: string
+          example: sheet1
+        width:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          example: 1220
+        height:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          example: 2440
+        material:
+          type: string
+          example: plywood-18mm
+        quantity:
+          type: integer
+          minimum: 0
+          description: How many sheets of this type are available. 0 = unlimited.
+          example: 0
+
+    Region:
+      type: object
+      required: [x, y, width, height]
+      properties:
+        x:
+          type: number
+          format: double
+        y:
+          type: number
+          format: double
+        width:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+        height:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+
+    CutPiece:
+      type: object
+      required: [id, shape]
+      properties:
+        id:
+          type: string
+          example: leg-a
+        shape:
+          $ref: "#/components/schemas/Shape"
+        quantity:
+          type: integer
+          minimum: 1
+          default: 1
+          example: 4
+        priority:
+          type: integer
+          description: Higher value = placed earlier. Default 0.
+          default: 0
+        allowed_rotations:
+          type: array
+          description: Allowed rotation angles in degrees. Defaults to [0] (no rotation).
+          items:
+            type: integer
+          example: [0, 90, 180, 270]
+        can_mirror:
+          type: boolean
+          default: false
+          description: Whether the piece may be flipped horizontally.
+
+    Shape:
+      description: |
+        Discriminated union — set `type` to choose the variant.
+      oneOf:
+        - $ref: "#/components/schemas/PolygonShape"
+        - $ref: "#/components/schemas/OvalShape"
+      discriminator:
+        propertyName: type
+        mapping:
+          polygon: "#/components/schemas/PolygonShape"
+          oval: "#/components/schemas/OvalShape"
+
+    PolygonShape:
+      type: object
+      required: [type, vertices]
+      properties:
+        type:
+          type: string
+          enum: [polygon]
+        vertices:
+          type: array
+          minItems: 3
+          description: CCW-wound [x, y] vertex list.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: number
+              format: double
+          example: [[0,0],[100,0],[100,60],[0,60]]
+
+    OvalShape:
+      type: object
+      required: [type, radius_x, radius_y]
+      properties:
+        type:
+          type: string
+          enum: [oval]
+        radius_x:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          example: 50
+        radius_y:
+          type: number
+          format: double
+          exclusiveMinimum: 0
+          example: 30
+        start_angle:
+          type: number
+          format: double
+          default: 0
+          description: Arc start in degrees.
+        end_angle:
+          type: number
+          format: double
+          default: 360
+          description: Arc end in degrees. Must be greater than start_angle.
+
+    SolverParams:
+      type: object
+      properties:
+        timeout_secs:
+          type: number
+          format: double
+          minimum: 0
+          default: 0
+          description: Wall-clock budget in seconds. 0 = no limit.
+          example: 60
+        kerf_width:
+          type: number
+          format: double
+          minimum: 0
+          default: 0
+          description: Blade / laser kerf offset applied as a half-width outward expansion on each piece.
+          example: 3.2
+        rotation_steps:
+          type: integer
+          minimum: 1
+          default: 4
+          description: Global rotation granularity (360 / rotation_steps degrees per step) when a piece has no explicit allowed_rotations.
+        allow_mirroring:
+          type: boolean
+          default: false
+          description: Globally allow mirroring for all pieces (can_mirror per piece overrides).
+        objective:
+          type: string
+          enum: [minimize_sheets, maximize_utilization, minimize_remnant]
+          default: minimize_sheets
+        max_sheets:
+          type: integer
+          minimum: 0
+          default: 0
+          description: Hard cap on sheets opened. 0 = unlimited.
+
+    # ── Response ─────────────────────────────────────────────────────────────
+
+    SolveResult:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [ok, partial, infeasible]
+          description: |
+            - `ok` – all pieces placed
+            - `partial` – some pieces placed, some could not fit
+            - `infeasible` – no pieces could be placed
+        placements:
+          type: array
+          items:
+            $ref: "#/components/schemas/Placement"
+        remnants:
+          type: array
+          items:
+            $ref: "#/components/schemas/Remnant"
+        metrics:
+          $ref: "#/components/schemas/SolveMetrics"
+        warnings:
+          type: array
+          items:
+            type: string
+          example: ["piece \"leg-b\" could not be placed"]
+
+    Placement:
+      type: object
+      properties:
+        piece_id:
+          type: string
+          example: leg-a#0
+        sheet_id:
+          type: string
+          example: sheet1
+        sheet_idx:
+          type: integer
+          description: 0-indexed sheet instance number.
+          example: 0
+        x:
+          type: number
+          format: double
+          description: X translation applied to the piece's origin.
+          example: 12.5
+        y:
+          type: number
+          format: double
+          example: 0
+        rotation:
+          type: number
+          format: double
+          description: Rotation in degrees applied before translation.
+          example: 90
+        mirrored:
+          type: boolean
+          example: false
+
+    Remnant:
+      type: object
+      properties:
+        sheet_idx:
+          type: integer
+          example: 0
+        polygon:
+          type: array
+          description: CCW vertices of the remaining free region.
+          items:
+            type: array
+            minItems: 2
+            maxItems: 2
+            items:
+              type: number
+              format: double
+        area:
+          type: number
+          format: double
+          description: Free area in the same units as the sheet dimensions.
+          example: 8430.5
+        largest_rect:
+          type: object
+          description: Largest axis-aligned rectangle that fits in the free area.
+          properties:
+            x:
+              type: number
+              format: double
+            y:
+              type: number
+              format: double
+            width:
+              type: number
+              format: double
+            height:
+              type: number
+              format: double
+
+    SolveMetrics:
+      type: object
+      properties:
+        solve_time_ms:
+          type: integer
+          description: Wall-clock solving time in milliseconds.
+          example: 142
+        sheets_used:
+          type: integer
+          example: 2
+        total_pieces:
+          type: integer
+          example: 12
+        placed_pieces:
+          type: integer
+          example: 10
+        unplaced_pieces:
+          type: integer
+          example: 2
+        utilization_pct:
+          type: number
+          format: double
+          description: Percentage of sheet area covered by placed pieces (0–100).
+          example: 78.4
+
+    Job:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: "d290f1ee-6c54-4b01-90e6-d701748f0851"
+        status:
+          type: string
+          enum: [pending, running, done, failed, cancelled]
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          nullable: true
+        completed_at:
+          type: string
+          format: date-time
+          nullable: true
+        result:
+          $ref: "#/components/schemas/SolveResult"
+          nullable: true
+        error:
+          type: string
+          description: Set when status is `failed`.
+          example: "invalid request: piece \"x\": shape is required"
+
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          example: "invalid request body: unexpected EOF"
