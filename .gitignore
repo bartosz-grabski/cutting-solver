@@ -1,0 +1,17 @@
+# Claude Code local settings
+.claude/
+
+# Go build output
+/cutting-solver
+*.exe
+
+# Test cache & coverage
+*.out
+coverage.html
+
+# Environment / secrets
+.env
+.env.*
+
+# macOS
+.DS_Store
