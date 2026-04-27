@@ -1,0 +1,27 @@
+{
+  "profiles": [
+    {
+      "sheet": {
+        "id": "sheet1",
+        "width": 100,
+        "height": 100,
+        "quantity": 0
+      }
+    }
+  ],
+  "pieces": [
+    {
+      "id": "piece1",
+      "quantity": 2,
+      "allowed_rotations": [0],
+      "shape": {
+        "type": "polygon",
+        "vertices": [[0,0],[10,0],[10,10],[0,10]]
+      }
+    }
+  ],
+  "params": {
+    "timeout_secs": 30,
+    "rotation_steps": 4
+  }
+}
